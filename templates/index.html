@@ -1,0 +1,349 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <header class="hero">
+    <div>
+      <p class="eyebrow">Local Preview</p>
+      <h1>Optibus Calendar Validator</h1>
+      <p class="lede">
+        Compare schedule URLs from a Service Change Log CSV against the Optibus Calendar API
+        before you deploy the Streamlit version.
+      </p>
+    </div>
+    <div class="hero-note">
+      <p>Matching rule</p>
+      <strong>Query strings and trailing slashes are ignored.</strong>
+      <span>Smart mode also uses the Optibus schedule family behind each service-specific URL.</span>
+    </div>
+  </header>
+
+  {% if message %}
+    <div class="banner banner-success">{{ message }}</div>
+  {% endif %}
+  {% if error %}
+    <div class="banner banner-error">{{ error }}</div>
+  {% endif %}
+
+  {% if active_job %}
+    <section
+      class="panel progress-panel"
+      id="job-progress"
+      data-job-id="{{ active_job.id }}"
+      data-complete-url="{{ url_for('job_complete', job_id=active_job.id) }}"
+      data-status-url="{{ url_for('job_status', job_id=active_job.id) }}"
+    >
+      <div class="progress-head">
+        <div>
+          <p class="eyebrow">Validation Progress</p>
+          <h2>Validation in progress</h2>
+        </div>
+        <span class="status status-warning" id="job-status-label">{{ active_job.status }}</span>
+      </div>
+      <p class="progress-message" id="job-message">{{ active_job.message }}</p>
+      <div class="progress-bar-shell" aria-hidden="true">
+        <div class="progress-bar-fill" id="job-progress-fill" style="width: {{ active_job.progress }}%;"></div>
+      </div>
+      <div class="progress-meta">
+        <span id="job-progress-value">{{ active_job.progress }}%</span>
+        <span>The page will refresh automatically when the job finishes.</span>
+      </div>
+    </section>
+  {% endif %}
+
+  <div class="layout">
+    <section class="panel panel-form">
+      <h2>Validation Setup</h2>
+      <form method="post" action="{{ url_for('validate') }}" enctype="multipart/form-data" class="stack">
+        <div class="grid grid-1">
+          <label>
+            <span>CSV file</span>
+            <input type="file" name="csv_file" accept=".csv" required>
+          </label>
+        </div>
+
+        <div class="grid grid-2">
+          <label>
+            <span>Base URL</span>
+            <input type="text" name="base_url" value="{{ form.base_url }}" placeholder="https://your-tenant.optibus.co" required>
+          </label>
+          <label>
+            <span>Client ID</span>
+            <input type="text" name="client_id" value="{{ form.client_id }}" required>
+          </label>
+        </div>
+
+        <div class="grid grid-1">
+          <label>
+            <span>Client Secret</span>
+            <input type="password" name="client_secret" value="{{ form.client_secret }}" required>
+          </label>
+        </div>
+
+        <div class="grid grid-2">
+          <label>
+            <span>Validation start date</span>
+            <input type="date" name="start_date" value="{{ form.start_date }}" required>
+          </label>
+          <label>
+            <span>Validation end date</span>
+            <input type="date" name="end_date" value="{{ form.end_date }}" required>
+          </label>
+        </div>
+
+        <div class="grid grid-1">
+          <label>
+            <span>CSV statuses to include</span>
+            <input type="text" name="csv_statuses" value="{{ form.csv_statuses }}" placeholder="Live, Pending">
+            <small>Enter a comma-separated list, for example: Live, Pending, Draft.</small>
+          </label>
+        </div>
+
+        <div class="grid grid-1">
+          <fieldset class="match-mode">
+            <legend>Match mode</legend>
+            {% for option in match_modes %}
+              <label class="radio-card">
+                <input type="radio" name="match_mode" value="{{ option.value }}" {% if form.match_mode == option.value %}checked{% endif %}>
+                <div>
+                  <strong>{{ option.label }}</strong>
+                  <span>{{ option.description }}</span>
+                </div>
+              </label>
+            {% endfor %}
+          </fieldset>
+        </div>
+
+        <div class="grid grid-1">
+          <label>
+            <span>Calendars to query</span>
+            <select name="selected_calendar_ids" multiple size="7">
+              {% for calendar in calendars %}
+                <option value="{{ calendar.id }}" {% if calendar.id in form.selected_calendar_ids %}selected{% endif %}>
+                  {{ calendar.label }}
+                </option>
+              {% endfor %}
+            </select>
+            <small>
+              {% if calendars %}
+                Leave all items unselected to validate against all calendars. Hold Cmd or Ctrl to multi-select.
+              {% else %}
+                Load calendars first to choose a subset.
+              {% endif %}
+            </small>
+          </label>
+        </div>
+
+        <div class="button-row">
+          <button class="button button-primary" type="submit">Run validation</button>
+        </div>
+      </form>
+
+      <form method="post" action="{{ url_for('load_calendars') }}" class="inline-form">
+        <input type="hidden" name="base_url" value="{{ form.base_url }}">
+        <input type="hidden" name="client_id" value="{{ form.client_id }}">
+        <input type="hidden" name="client_secret" value="{{ form.client_secret }}">
+        <input type="hidden" name="start_date" value="{{ form.start_date }}">
+        <input type="hidden" name="end_date" value="{{ form.end_date }}">
+        <input type="hidden" name="csv_statuses" value="{{ form.csv_statuses }}">
+        <input type="hidden" name="match_mode" value="{{ form.match_mode }}">
+        {% for selected in form.selected_calendar_ids %}
+          <input type="hidden" name="selected_calendar_ids" value="{{ selected }}">
+        {% endfor %}
+        <button class="button button-secondary" type="submit">Load calendars</button>
+      </form>
+    </section>
+
+    <section class="panel panel-results">
+      <div class="results-header">
+        <h2>Validation Results</h2>
+        {% if has_report %}
+          <a class="button button-secondary" href="{{ url_for('download_report') }}">Download report</a>
+        {% endif %}
+      </div>
+
+      {% if result %}
+        <div class="metrics">
+          <div class="metric-card">
+            <span>Days checked</span>
+            <strong>{{ result.summary.days_checked }}</strong>
+          </div>
+          <div class="metric-card">
+            <span>Passed</span>
+            <strong>{{ result.summary.passed }}</strong>
+          </div>
+          <div class="metric-card">
+            <span>Warnings</span>
+            <strong>{{ result.summary.warnings }}</strong>
+          </div>
+          <div class="metric-card">
+            <span>Failed</span>
+            <strong>{{ result.summary.failed }}</strong>
+          </div>
+        </div>
+
+        <div class="summary-strip">
+          <span>Date range: {{ result.start_date }} to {{ result.end_date }}</span>
+          <span>Match mode: {{ result.match_mode }}</span>
+          <span>API null URL items skipped: {{ result.ignored_api_null_url_count }}</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Status</th>
+                <th>CSV</th>
+                <th>API</th>
+                <th>Exact</th>
+                <th>Schedule family</th>
+                <th>Fallback</th>
+                <th>CSV only</th>
+                <th>API only</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for day in result.day_results %}
+                <tr>
+                  <td>{{ day.validation_date }}</td>
+                  <td><span class="status status-{{ day.status }}">{{ day.status }}</span></td>
+                  <td>{{ day.csv_count }}</td>
+                  <td>{{ day.api_count }}</td>
+                  <td>{{ day.exact_match_count }}</td>
+                  <td>{{ day.schedule_set_match_count }}</td>
+                  <td>{{ day.project_fallback_match_count }}</td>
+                  <td>{{ day.csv_only_urls|length }}</td>
+                  <td>{{ day.api_only_urls|length }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="daily-results">
+          {% for day in result.day_results %}
+            <details class="day-card" {% if loop.first %}open{% endif %}>
+              <summary>
+                <div>
+                  <strong>{{ day.validation_date }}</strong>
+                  <span>CSV {{ day.csv_count }} | API {{ day.api_count }}</span>
+                </div>
+                <span class="status status-{{ day.status }}">{{ day.status }}</span>
+              </summary>
+
+              <div class="day-grid">
+                <div class="mini-stat"><span>Exact matches</span><strong>{{ day.exact_match_count }}</strong></div>
+                <div class="mini-stat"><span>Schedule family matches</span><strong>{{ day.schedule_set_match_count }}</strong></div>
+                <div class="mini-stat"><span>Fallback matches</span><strong>{{ day.project_fallback_match_count }}</strong></div>
+                <div class="mini-stat"><span>CSV duplicates collapsed</span><strong>{{ day.csv_duplicate_count }}</strong></div>
+                <div class="mini-stat"><span>API null URLs skipped</span><strong>{{ day.api_null_url_count }}</strong></div>
+              </div>
+
+              {% if day.match_pairs %}
+                <h3>Matched schedules</h3>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Match type</th>
+                        <th>Schedule set ID</th>
+                        <th>Project ID</th>
+                        <th>CSV URL</th>
+                        <th>API URL</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {% for pair in day.match_pairs %}
+                        <tr>
+                          <td>{{ pair.match_type }}</td>
+                          <td>{{ pair.schedule_set_id or "" }}</td>
+                          <td>{{ pair.project_id or "" }}</td>
+                          <td class="url-cell">{{ pair.csv_url }}</td>
+                          <td class="url-cell">{{ pair.api_url }}</td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              {% endif %}
+
+              <div class="list-grid">
+                <div>
+                  <h3>CSV only</h3>
+                  <ul class="url-list">
+                    {% if day.csv_only_urls %}
+                      {% for url in day.csv_only_urls %}
+                        <li>{{ url }}</li>
+                      {% endfor %}
+                    {% else %}
+                      <li class="empty">None</li>
+                    {% endif %}
+                  </ul>
+                </div>
+                <div>
+                  <h3>API only</h3>
+                  <ul class="url-list">
+                    {% if day.api_only_urls %}
+                      {% for url in day.api_only_urls %}
+                        <li>{{ url }}</li>
+                      {% endfor %}
+                    {% else %}
+                      <li class="empty">None</li>
+                    {% endif %}
+                  </ul>
+                </div>
+              </div>
+            </details>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <p>Run a validation to see summary metrics, daily breakdowns, and the downloadable report.</p>
+        </div>
+      {% endif %}
+    </section>
+  </div>
+
+  {% if active_job %}
+    <script>
+      (function () {
+        const progressPanel = document.getElementById("job-progress");
+        if (!progressPanel) return;
+
+        const statusUrl = progressPanel.dataset.statusUrl;
+        const completeUrl = progressPanel.dataset.completeUrl;
+        const messageEl = document.getElementById("job-message");
+        const progressValueEl = document.getElementById("job-progress-value");
+        const progressFillEl = document.getElementById("job-progress-fill");
+        const statusLabelEl = document.getElementById("job-status-label");
+
+        async function poll() {
+          try {
+            const response = await fetch(statusUrl, { cache: "no-store" });
+            if (!response.ok) {
+              messageEl.textContent = "Could not read validation progress.";
+              return;
+            }
+
+            const payload = await response.json();
+            messageEl.textContent = payload.message || "Working...";
+            progressValueEl.textContent = `${payload.progress || 0}%`;
+            progressFillEl.style.width = `${payload.progress || 0}%`;
+            statusLabelEl.textContent = payload.status || "running";
+
+            if (payload.status === "completed" || payload.status === "failed") {
+              window.location.href = completeUrl;
+              return;
+            }
+          } catch (error) {
+            messageEl.textContent = "Connection lost while checking progress. Retrying...";
+          }
+
+          window.setTimeout(poll, 900);
+        }
+
+        window.setTimeout(poll, 400);
+      })();
+    </script>
+  {% endif %}
+{% endblock %}
